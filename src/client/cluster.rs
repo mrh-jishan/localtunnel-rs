@@ -1,13 +1,14 @@
 use std::{
     io,
+    net::SocketAddr,
     pin::pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest},
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs},
     sync::broadcast,
     time::{sleep, timeout},
 };
@@ -32,6 +33,8 @@ pub(crate) struct Cluster {
     pub remote_port: u16,
     pub local_host: String,
     pub local_port: u16,
+    /// Where the local server was last reached.
+    pub local_address: Mutex<Option<SocketAddr>>,
     /// Replacement for the `Host` header, if any.
     pub rewrite_host: Option<String>,
     pub tls: Option<LocalTls>,
@@ -76,7 +79,7 @@ impl Cluster {
     }
 
     async fn connect_remote(&self) -> io::Result<TcpStream> {
-        let stream = connect(&self.remote_host, self.remote_port).await?;
+        let stream = connect((self.remote_host.as_str(), self.remote_port)).await?;
         enable_keepalive(&stream)?;
         Ok(stream)
     }
@@ -107,7 +110,7 @@ impl Cluster {
     async fn connect_local(&self, remote: &TcpStream) -> Option<TcpStream> {
         let mut warned = false;
         loop {
-            let err = match connect(&self.local_host, self.local_port).await {
+            let err = match self.dial_local().await {
                 Ok(local) => return Some(local),
                 Err(err) => err,
             };
@@ -131,6 +134,20 @@ impl Cluster {
                 return None;
             }
         }
+    }
+
+    /// `localhost` usually stands for both `::1` and `127.0.0.1`, with a server on only one of
+    /// them. Start with the one that worked before, as Windows takes seconds to refuse the other.
+    async fn dial_local(&self) -> io::Result<TcpStream> {
+        let known = *self.local_address.lock().unwrap();
+        if let Some(address) = known
+            && let Ok(stream) = connect(address).await
+        {
+            return Ok(stream);
+        }
+        let stream = connect((self.local_host.as_str(), self.local_port)).await?;
+        *self.local_address.lock().unwrap() = stream.peer_addr().ok();
+        Ok(stream)
     }
 
     async fn forward<L>(&self, mut remote: TcpStream, local: L)
@@ -184,8 +201,8 @@ impl Cluster {
     }
 }
 
-async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await??;
+async fn connect(address: impl ToSocketAddrs) -> io::Result<TcpStream> {
+    let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await??;
     stream.set_nodelay(true)?;
     Ok(stream)
 }

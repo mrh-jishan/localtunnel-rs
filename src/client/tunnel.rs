@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use reqwest::{StatusCode, Url};
 use tokio::{
@@ -54,6 +57,7 @@ impl Tunnel {
                 .clone()
                 .unwrap_or_else(|| "localhost".to_owned()),
             local_port: opts.port,
+            local_address: Mutex::default(),
             rewrite_host: opts.local_host,
             tls,
             events: events_tx,
