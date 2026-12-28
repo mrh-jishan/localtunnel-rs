@@ -1,0 +1,112 @@
+# Builds binaries for every platform. Runs by hand, or on a tag like v1.2.3, which also
+# publishes them as a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux binaries are static, so they run on any distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, qemu: x86_64 }
+          - { target: i686-unknown-linux-musl, os: ubuntu-latest, qemu: i386 }
+          # Raspberry Pi 3 and later with a 64-bit OS, most ARM servers
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, qemu: aarch64 }
+          # Raspberry Pi 2 and later with a 32-bit OS
+          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, qemu: arm, cpu: cortex-a7 }
+          # Raspberry Pi 1 and Zero
+          - { target: arm-unknown-linux-musleabihf, os: ubuntu-latest, qemu: arm, cpu: arm1176 }
+          - { target: riscv64gc-unknown-linux-musl, os: ubuntu-latest, qemu: riscv64 }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+
+      - name: Install cross compiler
+        if: matrix.qemu
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang cargo-zigbuild
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq && sudo apt-get install -qq qemu-user
+
+      - name: Build
+        run: cargo ${{ matrix.qemu && 'zigbuild' || 'build' }} --release --locked --bins --target "$TARGET"
+
+      - name: Check that Linux binaries run on the oldest supported CPU
+        if: matrix.qemu
+        env:
+          QEMU_CPU: ${{ matrix.cpu }}
+        run: |
+          [ -n "$QEMU_CPU" ] || unset QEMU_CPU
+          bin="target/$TARGET/release"
+          for name in lt lt-server; do
+            file "$bin/$name"
+            qemu-${{ matrix.qemu }} "$bin/$name" --version
+          done
+          # Exercise networking, too.
+          qemu-${{ matrix.qemu }} "$bin/lt-server" --address 127.0.0.1 --port 3000 --domain example.com &
+          python3 -m http.server --bind 127.0.0.1 8000 &
+          sleep 3
+          qemu-${{ matrix.qemu }} "$bin/lt" --port 8000 --local-host 127.0.0.1 --host http://127.0.0.1:3000 --subdomain smoke &
+          sleep 3
+          curl --fail --silent --show-error --max-time 20 -H 'Host: smoke.example.com' http://127.0.0.1:3000/Cargo.toml | cmp - Cargo.toml
+
+      - name: Package
+        run: |
+          name="localtunnel-rs-$TARGET"
+          mkdir "$name"
+          cp README.md LICENSE "$name"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/"{lt,lt-server}.exe "$name"
+            7z a "$name.zip" "$name"
+          else
+            cp "target/$TARGET/release/"{lt,lt-server} "$name"
+            tar -czf "$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: localtunnel-rs-*.*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

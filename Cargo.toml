@@ -1,0 +1,47 @@
+[package]
+name = "localtunnel-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Expose localhost to the world. A Rust port of the localtunnel client and server."
+license = "MIT"
+repository = "https://github.com/mrh-jishan/localtunnel-rs"
+readme = "README.md"
+keywords = ["localtunnel", "tunnel", "proxy", "localhost"]
+categories = ["command-line-utilities", "network-programming"]
+
+[lib]
+name = "localtunnel"
+
+[[bin]]
+name = "lt"
+
+[[bin]]
+name = "lt-server"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive", "env"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+open = "5"
+psl = "2"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+rcgen = "0.13"
+
+[profile.release]
+lto = true
+strip = true
